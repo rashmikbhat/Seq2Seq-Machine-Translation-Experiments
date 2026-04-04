@@ -4,6 +4,20 @@
 # Works even after kernel restart
 # ==========================================
 
+# Install dependencies (run once)
+import subprocess
+import sys
+import os
+
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "torchmetrics"])
+
+# Download data if not exists
+if not os.path.exists('data/eng-fra.txt'):
+    subprocess.run(["wget", "-q", "http://www.manythings.org/anki/fra-eng.zip"], check=True)
+    subprocess.run(["unzip", "-qo", "fra-eng.zip"], check=True)
+    os.makedirs('data', exist_ok=True)
+    os.rename('fra.txt', 'data/eng-fra.txt')
+
 from __future__ import unicode_literals, print_function, division
 from io import open
 import unicodedata
