@@ -173,14 +173,12 @@ def train_fixed(input_tensor, target_tensor, encoder, decoder, enc_opt, dec_opt,
 
     input_length = input_tensor.size(0)
     target_length = target_tensor.size(0)
-    encoder_outputs = torch.zeros(MAX_LENGTH, encoder.hidden_size, device=device)
     loss = 0
 
     encoder_hidden = encoder.initHidden()
 
     for ei in range(input_length):
         encoder_output, encoder_hidden = encoder(input_tensor[ei], encoder_hidden)
-        encoder_outputs[ei] = encoder_output[0, 0]
 
     decoder_hidden = encoder_hidden[0]
     decoder_input = torch.tensor([[SOS_token]], device=device)
@@ -208,13 +206,11 @@ def eval_fixed(encoder, decoder, sentence):
     with torch.no_grad():
         input_tensor = tensorFromSentence(input_lang, sentence)
         input_length = input_tensor.size()[0]
-        encoder_outputs = torch.zeros(MAX_LENGTH, encoder.hidden_size, device=device)
 
         encoder_hidden = encoder.initHidden()
 
         for ei in range(input_length):
             encoder_output, encoder_hidden = encoder(input_tensor[ei], encoder_hidden)
-            encoder_outputs[ei] += encoder_output[0, 0]
 
         decoder_hidden = encoder_hidden[0]
         decoder_input = torch.tensor([[SOS_token]], device=device)
