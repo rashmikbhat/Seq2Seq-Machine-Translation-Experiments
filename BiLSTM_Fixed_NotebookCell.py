@@ -5,115 +5,104 @@ import torch.nn.functional as F
 from sklearn.model_selection import train_test_split
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-SOS_token, EOS_token, MAX_LENGTH, teacher_forcing_ratio = 0, 1, 15, 0.5
+SOS, EOS, MAX_LEN = 0, 1, 15
 
 class Lang:
-    def __init__(self, name):
-        self.name, self.word2index, self.word2count = name, {}, {}
-        self.index2word, self.n_words = {0: "SOS", 1: "EOS"}, 2
-    def addSentence(self, sentence):
-        for word in sentence.split(' '): self.addWord(word)
-    def addWord(self, word):
-        if word not in self.word2index:
-            self.word2index[word], self.word2count[word] = self.n_words, 1
-            self.index2word[self.n_words], self.n_words = word, self.n_words + 1
-        else: self.word2count[word] += 1
+    def __init__(self, n):
+        self.n, self.w2i, self.i2w, self.nw = n, {}, {0:"SOS",1:"EOS"}, 2
+    def add(self, s):
+        for w in s.split():
+            if w not in self.w2i:
+                self.w2i[w], self.i2w[self.nw], self.nw = self.nw, w, self.nw+1
 
-def normalizeString(s):
-    s = ''.join(c for c in unicodedata.normalize('NFD', s.lower().strip()) if unicodedata.category(c) != 'Mn')
-    return re.sub(r"[^a-zA-Z.!?]+", r" ", re.sub(r"([.!?])", r" \1", s))
+def norm(s):
+    s = ''.join(c for c in unicodedata.normalize('NFD',s.lower()) if unicodedata.category(c)!='Mn')
+    return re.sub(r"[^a-zA-Z.!?]+", " ", re.sub(r"([.!?])", r" \1", s))
 
-lines = open('data/eng-fra.txt', encoding='utf-8').read().strip().split('\n')
-pairs = [[normalizeString(s) for s in l.split('\t')[:2]] for l in lines]
-pairs = [list(reversed(p)) for p in pairs]
-eng_prefixes = ("i am", "i m", "he is", "he s", "she is", "she s", "you are", "you re", "we are", "we re", "they are", "they re")
-pairs = [p for p in pairs if len(p[0].split(' ')) < MAX_LENGTH and len(p[1].split(' ')) < MAX_LENGTH and p[1].startswith(eng_prefixes)]
+lines = open('data/eng-fra.txt').read().strip().split('\n')
+pairs = [[norm(s) for s in l.split('\t')[:2]][::-1] for l in lines]
+pref = ("i am","i m","he is","he s","she is","she s","you are","you re","we are","we re","they are","they re")
+pairs = [p for p in pairs if len(p[0].split())<MAX_LEN and len(p[1].split())<MAX_LEN and p[1].startswith(pref)]
 
-input_lang, output_lang = Lang('fra'), Lang('eng')
-for pair in pairs:
-    input_lang.addSentence(pair[0])
-    output_lang.addSentence(pair[1])
+il, ol = Lang('fr'), Lang('en')
+for p in pairs: il.add(p[0]); ol.add(p[1])
 
 X, y = [i[0] for i in pairs], [i[1] for i in pairs]
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
-train_pairs, test_pairs = list(zip(X_train, y_train)), list(zip(X_test, y_test))
-print(f"Loaded {len(train_pairs)} train, {len(test_pairs)} test")
+Xt, Xs, yt, ys = train_test_split(X, y, test_size=0.1, random_state=42)
+train_pairs, test_pairs = list(zip(Xt,yt)), list(zip(Xs,ys))
 
-def tensorFromSentence(lang, sentence):
-    indexes = [lang.word2index[word] for word in sentence.split(' ')] + [EOS_token]
-    return torch.tensor(indexes, dtype=torch.long, device=device).view(-1, 1)
+def t2s(lang, s):
+    return torch.tensor([lang.w2i[w] for w in s.split()]+[EOS], device=device).view(-1,1)
 
-class Decoder(nn.Module):
-    def __init__(self, hidden_size, output_size):
+class Dec(nn.Module):
+    def __init__(self, h, o):
         super().__init__()
-        self.embedding = nn.Embedding(output_size, hidden_size)
-        self.gru = nn.GRU(hidden_size, hidden_size)
-        self.out = nn.Linear(hidden_size, output_size)
-    def forward(self, input, hidden):
-        output = F.relu(self.embedding(input).view(1, 1, -1))
-        output, hidden = self.gru(output, hidden)
-        return F.log_softmax(self.out(output[0]), dim=1), hidden
+        self.e = nn.Embedding(o,h)
+        self.g = nn.GRU(h,h)
+        self.out = nn.Linear(h,o)
+    def forward(self, i, h):
+        o = F.relu(self.e(i).view(1,1,-1))
+        o, h = self.g(o, h)
+        return F.log_softmax(self.out(o[0]), dim=1), h
 
-class EncoderBiLSTM_Fixed(nn.Module):
-    def __init__(self, input_size, hidden_size):
+class Enc(nn.Module):
+    def __init__(self, inp, h):
         super().__init__()
-        self.hidden_size = hidden_size
-        self.embedding = nn.Embedding(input_size, hidden_size)
-        self.lstm = nn.LSTM(hidden_size, hidden_size, bidirectional=True)
-        self.fc_h = nn.Linear(2 * hidden_size, hidden_size)
-        self.fc_c = nn.Linear(2 * hidden_size, hidden_size)
-    def forward(self, input, hidden):
-        embedded = self.embedding(input).view(1, 1, -1)
-        output, (h_n, c_n) = self.lstm(embedded, hidden)
-        h_merged = self.fc_h(torch.cat([h_n[0:1], h_n[1:2]], dim=2))
-        c_merged = self.fc_c(torch.cat([c_n[0:1], c_n[1:2]], dim=2))
-        return output, (h_merged, c_merged)
-    def initHidden(self):
-        return (torch.zeros(2, 1, self.hidden_size, device=device), torch.zeros(2, 1, self.hidden_size, device=device))
+        self.h = h
+        self.e = nn.Embedding(inp,h)
+        self.l = nn.LSTM(h,h,bidirectional=True)
+        self.fh = nn.Linear(2*h,h)
+        self.fc = nn.Linear(2*h,h)
+    def forward(self, i, hid):
+        emb = self.e(i).view(1,1,-1)
+        _, (hn, cn) = self.l(emb, hid)
+        h = self.fh(torch.cat([hn[0:1],hn[1:2]],dim=2))
+        c = self.fc(torch.cat([cn[0:1],cn[1:2]],dim=2))
+        return h, c
+    def init(self):
+        return (torch.zeros(2,1,self.h,device=device), torch.zeros(2,1,self.h,device=device))
 
-def train(input_tensor, target_tensor, encoder, decoder, enc_opt, dec_opt, crit):
-    enc_opt.zero_grad(); dec_opt.zero_grad()
-    loss, encoder_hidden = 0, encoder.initHidden()
-    for ei in range(input_tensor.size(0)):
-        _, encoder_hidden = encoder(input_tensor[ei], encoder_hidden)
-    decoder_hidden = encoder_hidden[0]
-    decoder_input = torch.tensor([[SOS_token]], device=device)
-    use_tf = random.random() < teacher_forcing_ratio
-    for di in range(target_tensor.size(0)):
-        decoder_output, decoder_hidden = decoder(decoder_input, decoder_hidden)
-        loss += crit(decoder_output, target_tensor[di])
-        decoder_input = target_tensor[di] if use_tf else decoder_output.topk(1)[1].squeeze().detach()
-        if decoder_input.item() == EOS_token: break
-    loss.backward(); enc_opt.step(); dec_opt.step()
-    return loss.item() / target_tensor.size(0)
+enc = Enc(il.nw, 256).to(device)
+dec = Dec(256, ol.nw).to(device)
+oe, od = optim.SGD(enc.parameters(),lr=0.01), optim.SGD(dec.parameters(),lr=0.01)
+crit = nn.NLLLoss()
 
-def evaluate(encoder, decoder, sentence):
-    with torch.no_grad():
-        input_tensor = tensorFromSentence(input_lang, sentence)
-        encoder_hidden = encoder.initHidden()
-        for ei in range(input_tensor.size(0)):
-            _, encoder_hidden = encoder(input_tensor[ei], encoder_hidden)
-        decoder_hidden = encoder_hidden[0]
-        decoder_input = torch.tensor([[SOS_token]], device=device)
-        decoded_words = []
-        for _ in range(MAX_LENGTH):
-            decoder_output, decoder_hidden = decoder(decoder_input, decoder_hidden)
-            topi = decoder_output.topk(1)[1]
-            if topi.item() == EOS_token: break
-            decoded_words.append(output_lang.index2word[topi.item()])
-            decoder_input = topi.squeeze().detach()
-        return ' '.join(decoded_words)
+for ep in range(5):
+    tl = 0
+    for inp, tgt in train_pairs:
+        it, tt = t2s(il,inp), t2s(ol,tgt)
+        oe.zero_grad(); od.zero_grad()
+        eh = enc.init()
+        for ei in range(it.size(0)):
+            h, c = enc(it[ei], eh)
+            eh = (h,c)
+        dh = h
+        di = torch.tensor([[SOS]],device=device)
+        loss = 0
+        for ti in range(tt.size(0)):
+            do, dh = dec(di, dh)
+            loss += crit(do, tt[ti])
+            di = tt[ti] if random.random()<0.5 else do.topk(1)[1].squeeze().detach()
+            if di.item()==EOS: break
+        loss.backward()
+        oe.step(); od.step()
+        tl += loss.item()/tt.size(0)
+    print(f"Epoch {ep+1} | Loss: {tl/len(train_pairs):.4f}")
 
-print("\nTraining Bi-LSTM Fixed...")
-enc = EncoderBiLSTM_Fixed(input_lang.n_words, 256).to(device)
-dec = Decoder(256, output_lang.n_words).to(device)
-opt_enc, opt_dec = optim.SGD(enc.parameters(), lr=0.01), optim.SGD(dec.parameters(), lr=0.01)
-criterion = nn.NLLLoss()
-
-for epoch in range(5):
-    total_loss = sum(train(tensorFromSentence(input_lang, pair[0]), tensorFromSentence(output_lang, pair[1]), enc, dec, opt_enc, opt_dec, criterion) for pair in train_pairs)
-    print(f"Epoch {epoch+1}/5 | Loss: {total_loss/len(train_pairs):.4f}")
-
-print("\nTest translations:")
+print("\nTest:")
 for i in range(5):
-    print(f"{test_pairs[i][0]} -> {evaluate(enc, dec, test_pairs[i][0])} (expected: {test_pairs[i][1]})")
+    it = t2s(il, test_pairs[i][0])
+    eh = enc.init()
+    for ei in range(it.size(0)):
+        h,c = enc(it[ei], eh)
+        eh = (h,c)
+    dh = h
+    di = torch.tensor([[SOS]],device=device)
+    words = []
+    for _ in range(MAX_LEN):
+        do, dh = dec(di, dh)
+        ti = do.topk(1)[1]
+        if ti.item()==EOS: break
+        words.append(ol.i2w[ti.item()])
+        di = ti.squeeze().detach()
+    print(f"{test_pairs[i][0]} -> {' '.join(words)}")
