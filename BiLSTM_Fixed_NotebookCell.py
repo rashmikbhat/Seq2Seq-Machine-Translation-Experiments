@@ -1,8 +1,17 @@
+# COMPLETE CELL FOR COLAB - Downloads data automatically
 from __future__ import unicode_literals, print_function, division
-import unicodedata, re, random, torch, torch.nn as nn
+import unicodedata, re, random, torch, torch.nn as nn, os
 from torch import optim
 import torch.nn.functional as F
 from sklearn.model_selection import train_test_split
+
+# Download data if needed
+if not os.path.exists('data/eng-fra.txt'):
+    os.makedirs('data', exist_ok=True)
+    !wget -q http://www.manythings.org/anki/fra-eng.zip
+    !unzip -qo fra-eng.zip
+    !mv fra.txt data/eng-fra.txt
+    !rm fra-eng.zip
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 SOS, EOS, MAX_LEN = 0, 1, 15
@@ -29,7 +38,7 @@ for p in pairs: il.add(p[0]); ol.add(p[1])
 
 X, y = [i[0] for i in pairs], [i[1] for i in pairs]
 Xt, Xs, yt, ys = train_test_split(X, y, test_size=0.1, random_state=42)
-train_pairs, test_pairs = list(zip(Xt,yt)), list(zip(Xs,ys))
+train_pairs = list(zip(Xt,yt))
 
 def t2s(lang, s):
     return torch.tensor([lang.w2i[w] for w in s.split()]+[EOS], device=device).view(-1,1)
@@ -67,6 +76,7 @@ dec = Dec(256, ol.nw).to(device)
 oe, od = optim.SGD(enc.parameters(),lr=0.01), optim.SGD(dec.parameters(),lr=0.01)
 crit = nn.NLLLoss()
 
+print(f"Training on {len(train_pairs)} pairs...")
 for ep in range(5):
     tl = 0
     for inp, tgt in train_pairs:
@@ -87,22 +97,6 @@ for ep in range(5):
         loss.backward()
         oe.step(); od.step()
         tl += loss.item()/tt.size(0)
-    print(f"Epoch {ep+1} | Loss: {tl/len(train_pairs):.4f}")
+    print(f"Epoch {ep+1}/5 | Loss: {tl/len(train_pairs):.4f}")
 
-print("\nTest:")
-for i in range(5):
-    it = t2s(il, test_pairs[i][0])
-    eh = enc.init()
-    for ei in range(it.size(0)):
-        h,c = enc(it[ei], eh)
-        eh = (h,c)
-    dh = h
-    di = torch.tensor([[SOS]],device=device)
-    words = []
-    for _ in range(MAX_LEN):
-        do, dh = dec(di, dh)
-        ti = do.topk(1)[1]
-        if ti.item()==EOS: break
-        words.append(ol.i2w[ti.item()])
-        di = ti.squeeze().detach()
-    print(f"{test_pairs[i][0]} -> {' '.join(words)}")
+print("\n✅ Training complete!")
